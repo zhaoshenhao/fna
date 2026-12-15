@@ -1,5 +1,9 @@
 # run.py
+import re
 import threading
+import hashlib
+from difflib import SequenceMatcher
+from datetime import timedelta
 from webui.agent.rss_scraper import get_rss_scraper, normalize_url
 from webui.agent.translator import get_translator
 from webui.agent.analyzer import get_analyzer
@@ -11,6 +15,21 @@ from django.utils.timezone import now
 
 logger = logging.getLogger(__name__)
 
+
+def normalize_title(title):
+    """Lowercase and strip punctuation/whitespace for dedup comparison."""
+    if not title:
+        return ""
+    t = title.lower()
+    t = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def content_hash(content):
+    c = re.sub(r"\s+", " ", (content or "").strip().lower())
+    return hashlib.sha256(c.encode("utf-8")).hexdigest()
+
+
 class Pipeline:
     def __init__(self, workers: int = 5, test: bool = False):
         self.rss_scrapers = [get_rss_scraper(name) for name in settings.RSS_SCRAPERS]
@@ -21,20 +40,31 @@ class Pipeline:
         self.tasks = []
         self.test = test
         self._seen_urls = set()
+        self._seen_titles = set()
+        self._seen_hashes = set()
         self._lock = threading.Lock()
+        self.title_window_days = 90
+        self.title_sim_threshold = 0.9
 
-    def is_dup(self, source_url: str) -> bool:
-        if not source_url:
+    def is_dup_url(self, url):
+        if not url:
             return False
-        return NewsArticles.objects.filter(source_url=source_url).exists()
+        return NewsArticles.objects.filter(source_url=url).exists()
 
-    def _mark_seen(self, url: str) -> bool:
-        """Return True if url was already seen this run; otherwise record it and return False."""
-        with self._lock:
-            if url in self._seen_urls:
+    def is_dup_title(self, norm_title):
+        if not norm_title:
+            return False
+        since = now() - timedelta(days=self.title_window_days)
+        qs = NewsArticles.objects.filter(created_at__gte=since).values_list('title', flat=True)
+        for raw in qs.iterator():
+            nt = normalize_title(raw)
+            if not nt:
+                continue
+            if nt == norm_title:
                 return True
-            self._seen_urls.add(url)
-            return False
+            if SequenceMatcher(None, nt, norm_title).ratio() >= self.title_sim_threshold:
+                return True
+        return False
 
     def run(self):
         for scraper in self.rss_scrapers:
@@ -55,7 +85,6 @@ class Pipeline:
 
     def process_article(self, scraper, article):
         logger.info(f"[{scraper.name}] Processing {article['link']}")
-        # Extract Content
         logger.info("Extract content...")
         a2 = scraper.extract_article(article['link'])
         keys_to_check = ['content', 'author', 'title', 'url', 'published']
@@ -72,9 +101,20 @@ class Pipeline:
         title = a2['title']
         url = normalize_url(a2['url'])
         published = a2['published'] or now()
+        norm_title = normalize_title(title)
+        c_hash = content_hash(content)
         # Dedup: skip if already seen this run or already stored in DB
-        if self._mark_seen(url) or (not self.test and self.is_dup(url)):
-            logger.info(f"Data exist for URL: {url}")
+        with self._lock:
+            seen = (url in self._seen_urls) or (norm_title in self._seen_titles) or (c_hash in self._seen_hashes)
+            self._seen_urls.add(url)
+            if norm_title:
+                self._seen_titles.add(norm_title)
+            self._seen_hashes.add(c_hash)
+        if seen:
+            logger.info(f"Duplicate (already seen this run): {url}")
+            return
+        if not self.test and (self.is_dup_url(url) or self.is_dup_title(norm_title)):
+            logger.info(f"Data exist for URL/title: {url}")
             return
         # Translate content
         logger.info("Translating article content to Chinese...")

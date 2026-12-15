@@ -47,7 +47,9 @@ class BaseRSSScraper(ABC):
 
     def fetch_feed(self):
         feed = feedparser.parse(self.feed_url)
-        self.entries = self._apply_filter(feed.entries)
+        raw = feed.entries
+        self.entries = self._apply_filter(raw)
+        logger.info(f"RSS feed raw={len(raw)} filtered={len(self.entries)} url={self.feed_url}")
         return self.entries
 
     def list_feed_items(self):
@@ -88,6 +90,7 @@ class BaseRSSScraper(ABC):
 
 class YahooFinanceScraper(BaseRSSScraper):
     name = "yahoo"
+    MIN_FOLLOW_LEN = 300
 
     def __init__(self):
         super(YahooFinanceScraper, self).__init__()
@@ -99,14 +102,18 @@ class YahooFinanceScraper(BaseRSSScraper):
         return "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%5EGSPC&region=US&lang=en-US"
 
     def _apply_filter(self, articles: list[dict]):
-        # Keep only Yahoo-hosted article pages (the CSS selectors in
-        # extract_article_content only work there). Third-party links from the
-        # feed (fool.com, marketwatch, ...) and non-article pages are dropped.
-        return [
-            article for article in articles
-            if article.get("link", "").startswith("https://finance.yahoo.com/")
-            and "/article" in article.get("link", "")
-        ]
+        # Keep Yahoo-hosted article pages: /markets/.../article(s)/... and the
+        # /m/<uuid>/ syndicated pages. Third-party links (fool.com,
+        # marketwatch, ...) and non-article Yahoo pages are dropped.
+        result = []
+        for article in articles:
+            link = article.get("link", "")
+            if not link.startswith("https://finance.yahoo.com/"):
+                continue
+            path = urlparse(link).path
+            if "/article" in path or path.startswith("/m/"):
+                result.append(article)
+        return result
 
     def extract_article_content(self, html, url):
         soup = BeautifulSoup(html, "html.parser")
@@ -137,17 +144,60 @@ class YahooFinanceScraper(BaseRSSScraper):
         }
 
 
+    @staticmethod
+    def _find_continue_reading(html):
+        soup = BeautifulSoup(html, "html.parser")
+        el = soup.select_one("a[data-testid='continue-reading'], a.continue-reading")
+        if el and el.get("href"):
+            return el["href"]
+        for a in soup.find_all("a", href=True):
+            if "continue reading" in a.get_text(" ", strip=True).lower():
+                return a["href"]
+        return None
+
+    @classmethod
+    def _fetch_full_content(cls, browser, target_url):
+        try:
+            import trafilatura
+        except Exception as e:
+            logger.warning(f"trafilatura not installed, cannot follow continue-reading: {e}")
+            return None
+        try:
+            page = browser.new_page()
+            page.goto(target_url, timeout=30000, wait_until="domcontentloaded")
+            page.wait_for_load_state("domcontentloaded", timeout=60000)
+            page.wait_for_timeout(1500)
+            html = page.content()
+            page.close()
+        except Exception as e:
+            logger.warning(f"Failed to load continue-reading target {target_url}: {e}")
+            return None
+        text = trafilatura.extract(html, include_comments=False) or ""
+        if len(text) < cls.MIN_FOLLOW_LEN:
+            logger.warning(f"Short content ({len(text)} chars) from {target_url}; not using")
+            return None
+        return text
+
     def extract_article(self, url):
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
             try:
+                page = browser.new_page()
                 page.goto(url, timeout=30000, wait_until="domcontentloaded")
-                #page.wait_for_selector('#nimbus-app > section > section > section > article', timeout=30000)
                 page.wait_for_load_state('domcontentloaded', timeout=60000)
-                #page.wait_for_selector('main > section > section > section > section > article', timeout=60000)
                 html = page.content()
-                return self.extract_article_content(html, url)
+                page.close()
+                result = self.extract_article_content(html, url)
+                continue_url = self._find_continue_reading(html)
+                if continue_url:
+                    full = self._fetch_full_content(browser, continue_url)
+                    if full:
+                        result["content"] = full
+                        result["url"] = normalize_url(continue_url)
+                    else:
+                        # paywalled/blocked original; don't store a stub summary
+                        return {"url": url, "error": f"continue-reading target not fetchable: {continue_url}"}
+                return result
             except Exception as e:
                 return {"url": url, "error": str(e)}
             finally:
@@ -198,8 +248,8 @@ class GoogleNewsScraper(BaseRSSScraper):
 
     @staticmethod
     def _decode(url):
-        from googlenewsdecoder import gnewsdecoder
         try:
+            from googlenewsdecoder import gnewsdecoder
             result = gnewsdecoder(url, interval=1, timeout=15.0)
         except Exception as e:
             logger.warning(f"Google News decode failed for {url}: {e}")
@@ -210,7 +260,11 @@ class GoogleNewsScraper(BaseRSSScraper):
         return None
 
     def extract_article(self, url):
-        import trafilatura
+        try:
+            import trafilatura
+        except Exception as e:
+            logger.warning(f"trafilatura not installed: {e}")
+            return {"url": url, "error": "trafilatura missing"}
         real_url = self._decode(url)
         if not real_url:
             return {"url": url, "error": "could not decode google news link"}
