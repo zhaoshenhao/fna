@@ -9,6 +9,8 @@ import time
 from datetime import datetime
 import logging
 import re
+import os
+from urllib.parse import quote
 logger = logging.getLogger(__name__)
 
 # ===== Base class and Yahoo implementation =====
@@ -27,6 +29,8 @@ class BaseRSSScraper(ABC):
         pass
     
     def _apply_filter(self, articles: list[dict]):
+        if not self.default_filter:
+            return articles
         filtered_articles = [
             article for article in articles
             if self.default_filter in article.get('link', '')
@@ -59,7 +63,6 @@ class BaseRSSScraper(ABC):
             self.fetch_feed()
         results = []
         tasks = []
-        link_prefix = filter if filter else self.default_filter
 
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             for entry in self.entries:
@@ -78,13 +81,23 @@ class BaseRSSScraper(ABC):
 class YahooFinanceScraper(BaseRSSScraper):
     def __init__(self):
         super(YahooFinanceScraper, self).__init__()
-        self.default_filter = "https://finance.yahoo.com/news"
-
+        self.default_filter = "https://finance.yahoo.com/"
 
     def get_feed_url(self):
-        return "https://finance.yahoo.com/rss/topstories"
-    
-    
+        # Yahoo deprecated the old general finance RSS (https://finance.yahoo.com/rss/topstories
+        # now returns 404); only per-symbol feeds remain.
+        return "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%5EGSPC&region=US&lang=en-US"
+
+    def _apply_filter(self, articles: list[dict]):
+        # Keep only Yahoo-hosted article pages (the CSS selectors in
+        # extract_article_content only work there). Third-party links from the
+        # feed (fool.com, marketwatch, ...) and non-article pages are dropped.
+        return [
+            article for article in articles
+            if article.get("link", "").startswith("https://finance.yahoo.com/")
+            and "/article" in article.get("link", "")
+        ]
+
     def extract_article_content(self, html, url):
         soup = BeautifulSoup(html, "html.parser")
         # 1. Title
@@ -131,11 +144,75 @@ class YahooFinanceScraper(BaseRSSScraper):
                 browser.close()
 
 
+class GoogleNewsScraper(BaseRSSScraper):
+    """Google News RSS source.
+
+    Google News RSS returns many items, but their <link> values are
+    news.google.com redirect URLs that do NOT contain the real publisher URL,
+    so they must be decoded (via googlenewsdecoder) before scraping. Content is
+    extracted generically with trafilatura, since publishers vary.
+    """
+
+    QUERY = os.environ.get("GOOGLE_NEWS_QUERY", "stock market OR finance")
+    MAX_ITEMS = 20
+
+    def __init__(self):
+        super().__init__()
+        self.default_filter = ""  # no URL filter for Google
+
+    def get_feed_url(self):
+        q = quote(self.QUERY)
+        return f"https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
+
+    def list_feed_items(self):
+        if not self.entries:
+            self.fetch_feed()
+        items = [{
+            "title": e.get("title"),
+            "link": e.get("link"),
+            "published": e.get("published"),
+            "source": (e.get("source") or {}).get("title", ""),
+        } for e in self.entries]
+        return items[: self.MAX_ITEMS]
+
+    @staticmethod
+    def _decode(url):
+        from googlenewsdecoder import gnewsdecoder
+        try:
+            result = gnewsdecoder(url, interval=1, timeout=15.0)
+        except Exception as e:
+            logger.warning(f"Google News decode failed for {url}: {e}")
+            return None
+        if result.get("success"):
+            return result.get("decoded_url")
+        logger.warning(f"Google News decode failed for {url}: {result.get('message')}")
+        return None
+
+    def extract_article(self, url):
+        import trafilatura
+        real_url = self._decode(url)
+        if not real_url:
+            return {"url": url, "error": "could not decode google news link"}
+        downloaded = trafilatura.fetch_url(real_url)
+        if not downloaded:
+            return {"url": real_url, "error": "fetch failed"}
+        content = trafilatura.extract(downloaded, include_comments=False)
+        meta = trafilatura.extract_metadata(downloaded)
+        return {
+            "url": real_url,
+            "title": (meta.title if meta and meta.title else ""),
+            "author": (meta.author if meta and meta.author else ""),
+            "published": (meta.date if meta and meta.date else ""),
+            "content": content or "",
+        }
+
+
 def get_rss_scraper(rss_name: str):
     if rss_name == "yahoo":
         return YahooFinanceScraper()
-    else:
-        raise Exception(f"Unsupported RSS scraper: {rss_name}")
+    if rss_name == "google":
+        return GoogleNewsScraper()
+    raise Exception(f"Unsupported RSS scraper: {rss_name}")
     
 
 # ===== CLI Entrypoint =====
@@ -206,7 +283,7 @@ def main():
     if args.command == "list-news":
         list_news(args.rss)
     elif args.command == "get-news":
-        get_news(args.rss, args.n, args.translate)
+        get_news(args.rss, args.n)
     elif args.command == "get-all-news":
         get_all_news(args.rss)
     else:

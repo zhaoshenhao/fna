@@ -136,9 +136,9 @@ STATIC_URL = 'fna_static/'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-RSS_SCRAPER = "yahoo"
-TRANSLATOR = "groq"
-ANALYZER = "groq"
+RSS_SCRAPER = config('RSS_SCRAPER', default='yahoo')
+TRANSLATOR = config('TRANSLATOR', default='groq')
+ANALYZER = config('ANALYZER', default='groq')
 
 OLLAMA_URL="http://localhost:11434/api/generate"
 OLLAMA_TRANS_MODEL = "qwen3:8b"
@@ -153,6 +153,11 @@ GROQ_API_KEY = config('GROQ_API_KEY')
 #GROQ_ANALYZER_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
 GROQ_TRANS_MODEL = "llama-3.1-8b-instant"
 GROQ_ANALYZER_MODEL = "llama-3.1-8b-instant"
+
+DEEPSEEK_API_KEY = config('DEEPSEEK_API_KEY', default='')
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEEPSEEK_TRANS_MODEL = "deepseek-chat"
+DEEPSEEK_ANALYZER_MODEL = "deepseek-chat"
 
 
 LOGGING = {

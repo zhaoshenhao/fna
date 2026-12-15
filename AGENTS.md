@@ -1,0 +1,48 @@
+# AGENTS.md
+
+Django 5.2 app ("fna" = financial news analyzer): scrapes financial news RSS, translates articles to Chinese, and generates AI stock-impact analysis, surfaced through a `django-unfold` admin.
+
+## Local run
+
+Requirements: PostgreSQL (NOT SQLite), Docker, and Playwright's Chromium.
+
+1. Isolated env (uv, does not touch system Python):
+   `uv venv .venv --python 3.12 && source .venv/bin/activate`
+2. `uv pip install -r requirements.txt` — plus the Google source extras:
+   `uv pip install googlenewsdecoder trafilatura`
+3. `python -m playwright install chromium` (macOS needs no `install-deps`)
+4. `docker compose up -d` — starts `postgres:16` and auto-creates the `news_articles` table via `scripts/local/init.sql`
+5. `.env` at repo root (gitignored) — `fna/settings.py` reads these via `python-decouple` and crashes on import if missing:
+   `SECRET_KEY`, `DB_USER`, `DB_NAME`, `DB_PASSWORD`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY` (only if using DeepSeek), and `RSS_SCRAPER` (see below)
+6. `python manage.py migrate` — creates Django's core tables (NOT `news_articles`)
+7. `python manage.py runserver`
+
+`news_articles` is `managed = False`, so `migrate` does NOT create it — it must exist first (the Docker `init.sql` handles this). The crawler fails on `.save()` if the table is missing.
+
+## Switching the RSS source
+
+`RSS_SCRAPER` (in `.env` / `fna/settings.py`, default `yahoo`) selects the scraper:
+- `yahoo` — per-symbol feed (`^GSPC`), filtered to Yahoo-hosted article pages, extracted with Yahoo CSS selectors + Playwright.
+- `google` — Google News RSS (`GOOGLE_NEWS_QUERY` env, default `stock market OR finance`, capped at 20 items), resolves each `news.google.com` redirect via `googlenewsdecoder`, extracts with `trafilatura` (generic, works across publishers).
+
+The old Yahoo URL (`https://finance.yahoo.com/rss/topstories`) returns 404 — do not restore it.
+
+## Commands
+
+- Dev server: `python manage.py runserver` — admin is at `/fna/`, not `/admin/` (`fna/urls.py`). Access via `http://localhost:8000/fna/`; `127.0.0.1` returns 400 (not in `ALLOWED_HOSTS`).
+- Scrape/translate/analyze pipeline: `python manage.py crawler [--workers N]` (`webui/management/commands/crawler.py`).
+- With placeholder API keys the crawler works through fetch → extract → dedup, then fails at the Groq/Gemini translation call with 401 (expected). Full runs need real keys.
+- `fna.sh` is a production gunicorn deploy script with hardcoded paths (`/home/compusky/fna`, port `8200`, conda env `fna`); irrelevant for local dev.
+
+## Architecture
+
+- `webui/agent/run.py` — `Pipeline` orchestrates fetch → extract → dedup (by resolved URL) → translate → analyze → save.
+- `webui/agent/rss_scraper.py` — `BaseRSSScraper` + `YahooFinanceScraper` + `GoogleNewsScraper`, chosen by `get_rss_scraper(settings.RSS_SCRAPER)`.
+- `webui/agent/{translator,analyzer}.py` — pluggable providers via `settings.TRANSLATOR`/`settings.ANALYZER` (env-configurable, default "groq"). Translators: `groq`/`gemini`/`ollama`/`deepseek`/`libre`/`google`; analyzers: `groq`/`gemini`/`ollama`/`deepseek`. DeepSeek uses its OpenAI-compatible API (`deepseek-chat` by default, or `deepseek-reasoner`).
+- No tests; `webui/views.py` is empty and there is no `webui/urls.py` — only the admin is routed.
+
+## Gotchas
+
+- `.gitignore` ignores `*.yaml`, `*.yml`, and `*.json` globally, so `docker-compose.yml` is NOT tracked by git. It still works locally.
+- README's `mkdir .env` means "create a `.env` file", and `vi fna/setting.py` should be `fna/settings.py`.
+- `translator.py`/`analyzer.py` import the deprecated `google.generativeai` at module load (harmless FutureWarning unless Gemini is selected).

@@ -30,35 +30,26 @@ class Pipeline:
         self.articles = self.rss_scraper.list_feed_items()
         if not self.articles:
             logger.info("No articles to process after fetching and filtering. Exiting run.")
+            return
         if self.workers > 1:
             with ThreadPoolExecutor(max_workers=self.workers) as executor:
                 for article in self.articles:
                     self.tasks.append(executor.submit(self.process_article, article))
         else:
             for article in self.articles:
-                    self.process_article(article)
+                self.process_article(article)
 
     def process_article(self, article):
         logger.info(f"Processing {article['link']}")
-        # Check database
-        logger.info("Check duplication...")
-        if self.is_dup(article['link']):
-            logger.info(f"Data exist for URL: {article['link']}")
-            return
-
-        if self.test:
-            logger.info("Skip duplication check")
-        else:
-            pass
         # Extract Content
         logger.info("Extract content...")
         a2 = self.rss_scraper.extract_article(article['link'])
         keys_to_check = ['content', 'author', 'title', 'url', 'published']
         if not a2:
-            logger.warnning(f"WARNING: Failed to extract content for '{article['title']}'. Skipping analysis.")
+            logger.warning(f"WARNING: Failed to extract content for '{article['title']}'. Skipping analysis.")
             return
         if not all(key in a2 for key in keys_to_check):
-            logger.warning(f"WARNING: Failed to extract content for '{article['title']}'. Not all keys available Skipping analysis.")
+            logger.warning(f"WARNING: Failed to extract content for '{article['title']}'. Not all keys available. Skipping analysis.")
             logger.debug(a2)
             return
         logger.debug(a2)
@@ -66,7 +57,11 @@ class Pipeline:
         author = a2['author']
         title = a2['title']
         url = a2['url']
-        published = a2['published']
+        published = a2['published'] or now()
+        # Check duplication by resolved URL (skip in test mode)
+        if not self.test and self.is_dup(url):
+            logger.info(f"Data exist for URL: {url}")
+            return
         # Translate content
         logger.info("Translating article content to Chinese...")
         translated_content = self.translator.translate_text(content)
@@ -74,7 +69,7 @@ class Pipeline:
         logger.debug(translated_content)
         logger.debug(translated_title)
         if not translated_content:
-            logger.warnning(f"Warning: Failed to translate content for '{title}'. Skipping analysis.")
+            logger.warning(f"Warning: Failed to translate content for '{title}'. Skipping analysis.")
             return
         # Analyze news impact
         logger.info("Analyzing news impact with AI...")

@@ -5,7 +5,8 @@ import logging
 from django.conf import settings
 import google.generativeai as genai
 from groq import Groq
-from webui.agent.utils import gemini_gen, groq_gen
+from openai import OpenAI
+from webui.agent.utils import gemini_gen, groq_gen, deepseek_gen
 
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,15 @@ class GroqAnalyzer(Analyzer):
     
     def analyze_news_impact(self, news_title: str, news_content: str) -> str:
         return groq_gen(self.client, self.model, self.generate_prompt(news_title, news_content))
+
+
+class DeepSeekAnalyzer(Analyzer):
+    def __init__(self):
+        self.client = OpenAI(api_key=settings.DEEPSEEK_API_KEY, base_url=settings.DEEPSEEK_BASE_URL)
+        self.model = settings.DEEPSEEK_ANALYZER_MODEL
+
+    def analyze_news_impact(self, news_title: str, news_content: str) -> str:
+        return deepseek_gen(self.client, self.model, self.generate_prompt(news_title, news_content))
     
     
 class OllamaAnalyzer(Analyzer):
@@ -144,4 +154,6 @@ def get_analyzer(analyzer_name: str):
         return GeminiAnalyzer()
     if analyzer_name == "groq":
         return GroqAnalyzer()
+    if analyzer_name == "deepseek":
+        return DeepSeekAnalyzer()
     raise Exception(f"Unsupported analyzer: {analyzer_name}")

@@ -46,6 +46,23 @@ def groq_gen(client, model, prompt: str, stream: bool=True) -> str:
     return get_groq_stream_response(stream)
 
 
+def deepseek_gen(client, model, prompt: str, stream: bool = True) -> str:
+    """Call an OpenAI-compatible chat.completions client (DeepSeek)."""
+    logger.debug(f"prompt: {prompt}")
+    logger.debug(f"model: {model}")
+    stream_resp = client.chat.completions.create(
+        messages=[
+            {
+                "role": "user",
+                "content": prompt,
+            }
+        ],
+        model=model,
+        stream=stream,
+    )
+    return get_groq_stream_response(stream_resp)
+
+
 def get_groq_stream_response(stream: Iterator):
     full_text = []
     

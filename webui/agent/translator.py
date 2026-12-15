@@ -8,9 +8,10 @@ import asyncio
 import sys
 import re
 from django.conf import settings
-from webui.agent.utils import gemini_gen, groq_gen
+from webui.agent.utils import gemini_gen, groq_gen, deepseek_gen
 import google.generativeai as genai
 from groq import Groq
+from openai import OpenAI
 
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,15 @@ class GroqTranslator(GenAITranslator):
     
     def translate_text(self, text: str) -> str:
         return groq_gen(self.client, self.model, self.get_prompt(text))
+
+
+class DeepSeekTranslator(GenAITranslator):
+    def __init__(self):
+        self.client = OpenAI(api_key=settings.DEEPSEEK_API_KEY, base_url=settings.DEEPSEEK_BASE_URL)
+        self.model = settings.DEEPSEEK_TRANS_MODEL
+
+    def translate_text(self, text: str) -> str:
+        return deepseek_gen(self.client, self.model, self.get_prompt(text))
 
 
 class GeminiTranslator(GenAITranslator):
@@ -117,6 +127,8 @@ def get_translator(translator_name: str):
         return GeminiTranslator()
     elif translator_name == "groq":
         return GroqTranslator()
+    elif translator_name == "deepseek":
+        return DeepSeekTranslator()
     else:
         raise Exception(f"[!] Unsupported translator: {translator_name}")
 

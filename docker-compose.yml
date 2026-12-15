@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: fna-postgres
+    environment:
+      POSTGRES_DB: fna
+      POSTGRES_USER: fna
+      POSTGRES_PASSWORD: fna
+    ports:
+      - "5432:5432"
+    volumes:
+      - fna_pgdata:/var/lib/postgresql/data
+      - ./scripts/local/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fna -d fna"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  fna_pgdata:
