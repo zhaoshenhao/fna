@@ -21,11 +21,11 @@ Requirements: PostgreSQL (NOT SQLite), Docker, and Playwright's Chromium.
 
 ## Switching the RSS source
 
-`RSS_SCRAPER` (in `.env` / `fna/settings.py`, default `yahoo`) selects the scraper:
+`RSS_SCRAPER` (in `.env`, default `yahoo`) is comma-separated and supports multiple sources at once, e.g. `RSS_SCRAPER=yahoo,google`. Each value selects a scraper:
 - `yahoo` — per-symbol feed (`^GSPC`), filtered to Yahoo-hosted article pages, extracted with Yahoo CSS selectors + Playwright.
-- `google` — Google News RSS (`GOOGLE_NEWS_QUERY` env, default `stock market OR finance`, capped at 20 items), resolves each `news.google.com` redirect via `googlenewsdecoder`, extracts with `trafilatura` (generic, works across publishers).
+- `google` — Google News RSS (query `GOOGLE_NEWS_QUERY`, default `stock market OR finance`; capped at `GOOGLE_NEWS_MAX_ITEMS`, default `20`), resolves each `news.google.com` redirect via `googlenewsdecoder`, extracts with `trafilatura` (generic, works across publishers).
 
-The old Yahoo URL (`https://finance.yahoo.com/rss/topstories`) returns 404 — do not restore it.
+Cross-source dedup: URLs are normalized (query/fragment stripped, e.g. Yahoo's `?.tsrc=rss`) before the dedup check, so the same article from Yahoo and Google is stored once. The old Yahoo URL (`https://finance.yahoo.com/rss/topstories`) returns 404 — do not restore it.
 
 ## Commands
 
@@ -36,8 +36,8 @@ The old Yahoo URL (`https://finance.yahoo.com/rss/topstories`) returns 404 — d
 
 ## Architecture
 
-- `webui/agent/run.py` — `Pipeline` orchestrates fetch → extract → dedup (by resolved URL) → translate → analyze → save.
-- `webui/agent/rss_scraper.py` — `BaseRSSScraper` + `YahooFinanceScraper` + `GoogleNewsScraper`, chosen by `get_rss_scraper(settings.RSS_SCRAPER)`.
+- `webui/agent/run.py` — `Pipeline` runs one scraper per entry in `settings.RSS_SCRAPERS`, orchestrating fetch → extract → dedup (normalized URL + in-run seen set) → translate → analyze → save.
+- `webui/agent/rss_scraper.py` — `BaseRSSScraper` + `YahooFinanceScraper` + `GoogleNewsScraper` (`name` attr used for `source_name`), plus `normalize_url()`; each scraper built via `get_rss_scraper(name)`.
 - `webui/agent/{translator,analyzer}.py` — pluggable providers via `settings.TRANSLATOR`/`settings.ANALYZER` (env-configurable, default "groq"). Translators: `groq`/`gemini`/`ollama`/`deepseek`/`libre`/`google`; analyzers: `groq`/`gemini`/`ollama`/`deepseek`. DeepSeek uses its OpenAI-compatible API (`deepseek-chat` by default, or `deepseek-reasoner`).
 - No tests; `webui/views.py` is empty and there is no `webui/urls.py` — only the admin is routed.
 

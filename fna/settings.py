@@ -137,6 +137,7 @@ STATIC_URL = 'fna_static/'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 RSS_SCRAPER = config('RSS_SCRAPER', default='yahoo')
+RSS_SCRAPERS = [s.strip() for s in RSS_SCRAPER.split(',') if s.strip()]
 TRANSLATOR = config('TRANSLATOR', default='groq')
 ANALYZER = config('ANALYZER', default='groq')
 
@@ -158,6 +159,9 @@ DEEPSEEK_API_KEY = config('DEEPSEEK_API_KEY', default='')
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEEPSEEK_TRANS_MODEL = "deepseek-chat"
 DEEPSEEK_ANALYZER_MODEL = "deepseek-chat"
+
+GOOGLE_NEWS_QUERY = config('GOOGLE_NEWS_QUERY', default='stock market OR finance')
+GOOGLE_NEWS_MAX_ITEMS = config('GOOGLE_NEWS_MAX_ITEMS', default=20, cast=int)
 
 
 LOGGING = {

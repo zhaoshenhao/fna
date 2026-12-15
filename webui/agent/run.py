@@ -1,5 +1,6 @@
 # run.py
-from webui.agent.rss_scraper import get_rss_scraper
+import threading
+from webui.agent.rss_scraper import get_rss_scraper, normalize_url
 from webui.agent.translator import get_translator
 from webui.agent.analyzer import get_analyzer
 from concurrent.futures import ThreadPoolExecutor
@@ -12,38 +13,51 @@ logger = logging.getLogger(__name__)
 
 class Pipeline:
     def __init__(self, workers: int = 5, test: bool = False):
-        self.rss_scraper = get_rss_scraper(settings.RSS_SCRAPER)
+        self.rss_scrapers = [get_rss_scraper(name) for name in settings.RSS_SCRAPERS]
         self.translator = get_translator(settings.TRANSLATOR)
         self.ai_analyzer = get_analyzer(settings.ANALYZER)
         self.articles = []
         self.workers = workers
         self.tasks = []
         self.test = test
-        
+        self._seen_urls = set()
+        self._lock = threading.Lock()
+
     def is_dup(self, source_url: str) -> bool:
         if not source_url:
             return False
-        qs = NewsArticles.objects.filter(source_url=source_url)
-        return qs.exists()
-        
+        return NewsArticles.objects.filter(source_url=source_url).exists()
+
+    def _mark_seen(self, url: str) -> bool:
+        """Return True if url was already seen this run; otherwise record it and return False."""
+        with self._lock:
+            if url in self._seen_urls:
+                return True
+            self._seen_urls.add(url)
+            return False
+
     def run(self):
-        self.articles = self.rss_scraper.list_feed_items()
+        for scraper in self.rss_scrapers:
+            items = scraper.list_feed_items()
+            logger.info(f"Source '{scraper.name}': {len(items)} items")
+            for item in items:
+                self.articles.append((scraper, item))
         if not self.articles:
             logger.info("No articles to process after fetching and filtering. Exiting run.")
             return
         if self.workers > 1:
             with ThreadPoolExecutor(max_workers=self.workers) as executor:
-                for article in self.articles:
-                    self.tasks.append(executor.submit(self.process_article, article))
+                for scraper, article in self.articles:
+                    self.tasks.append(executor.submit(self.process_article, scraper, article))
         else:
-            for article in self.articles:
-                self.process_article(article)
+            for scraper, article in self.articles:
+                self.process_article(scraper, article)
 
-    def process_article(self, article):
-        logger.info(f"Processing {article['link']}")
+    def process_article(self, scraper, article):
+        logger.info(f"[{scraper.name}] Processing {article['link']}")
         # Extract Content
         logger.info("Extract content...")
-        a2 = self.rss_scraper.extract_article(article['link'])
+        a2 = scraper.extract_article(article['link'])
         keys_to_check = ['content', 'author', 'title', 'url', 'published']
         if not a2:
             logger.warning(f"WARNING: Failed to extract content for '{article['title']}'. Skipping analysis.")
@@ -56,10 +70,10 @@ class Pipeline:
         content = a2['content']
         author = a2['author']
         title = a2['title']
-        url = a2['url']
+        url = normalize_url(a2['url'])
         published = a2['published'] or now()
-        # Check duplication by resolved URL (skip in test mode)
-        if not self.test and self.is_dup(url):
+        # Dedup: skip if already seen this run or already stored in DB
+        if self._mark_seen(url) or (not self.test and self.is_dup(url)):
             logger.info(f"Data exist for URL: {url}")
             return
         # Translate content
@@ -86,19 +100,19 @@ class Pipeline:
             else:
                 logger.info("Save to database...")
                 a = NewsArticles(
-                    title = title,
-                    cn_title = translated_title,
-                    original_content = content,
-                    source_url = url,
-                    source_name = settings.RSS_SCRAPER,
-                    publish_date = published,
-                    crawl_date = now(),
-                    result = analysis_result,
-                    translated_content = translated_content,
-                    created_at = now(),
-                    author = author,
-                    translator = settings.TRANSLATOR,
-                    analyzer = settings.ANALYZER,
+                    title=title,
+                    cn_title=translated_title,
+                    original_content=content,
+                    source_url=url,
+                    source_name=scraper.name,
+                    publish_date=published,
+                    crawl_date=now(),
+                    result=analysis_result,
+                    translated_content=translated_content,
+                    created_at=now(),
+                    author=author,
+                    translator=settings.TRANSLATOR,
+                    analyzer=settings.ANALYZER,
                 )
                 try:
                     a.save()

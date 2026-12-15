@@ -10,8 +10,16 @@ from datetime import datetime
 import logging
 import re
 import os
-from urllib.parse import quote
+from urllib.parse import quote, urlparse, urlunparse
 logger = logging.getLogger(__name__)
+
+
+def normalize_url(url: str) -> str:
+    """Canonicalize a news URL for dedup: lowercase scheme/host, drop query & fragment, strip trailing slash."""
+    if not url:
+        return url
+    p = urlparse(url)
+    return urlunparse((p.scheme.lower(), p.netloc.lower(), p.path.rstrip('/'), '', '', ''))
 
 # ===== Base class and Yahoo implementation =====
 class BaseRSSScraper(ABC):
@@ -79,6 +87,8 @@ class BaseRSSScraper(ABC):
 
 
 class YahooFinanceScraper(BaseRSSScraper):
+    name = "yahoo"
+
     def __init__(self):
         super(YahooFinanceScraper, self).__init__()
         self.default_filter = "https://finance.yahoo.com/"
@@ -153,15 +163,26 @@ class GoogleNewsScraper(BaseRSSScraper):
     extracted generically with trafilatura, since publishers vary.
     """
 
-    QUERY = os.environ.get("GOOGLE_NEWS_QUERY", "stock market OR finance")
-    MAX_ITEMS = 20
+    name = "google"
 
     def __init__(self):
+        self.query, self.max_items = self._load_config()
         super().__init__()
         self.default_filter = ""  # no URL filter for Google
 
+    @staticmethod
+    def _load_config():
+        try:
+            from django.conf import settings
+            query = getattr(settings, 'GOOGLE_NEWS_QUERY', 'stock market OR finance')
+            max_items = int(getattr(settings, 'GOOGLE_NEWS_MAX_ITEMS', 20))
+        except Exception:
+            query = os.environ.get('GOOGLE_NEWS_QUERY', 'stock market OR finance')
+            max_items = int(os.environ.get('GOOGLE_NEWS_MAX_ITEMS', '20'))
+        return query, max_items
+
     def get_feed_url(self):
-        q = quote(self.QUERY)
+        q = quote(self.query)
         return f"https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
 
     def list_feed_items(self):
@@ -173,7 +194,7 @@ class GoogleNewsScraper(BaseRSSScraper):
             "published": e.get("published"),
             "source": (e.get("source") or {}).get("title", ""),
         } for e in self.entries]
-        return items[: self.MAX_ITEMS]
+        return items[: self.max_items]
 
     @staticmethod
     def _decode(url):
